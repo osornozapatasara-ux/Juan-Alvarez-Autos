@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Inventario - Juan Alvarez Autos</title>
+    <!-- 1. Cargar Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- 2. Cargar React y ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    
+    <!-- 3. Cargar Babel para JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- 4. Cargar Firebase (SDK v11.x) -->
+    <!-- Es importante cargar todos los módulos que usaremos -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        window.FirebaseApp = { initializeApp };
+    </script>
+    <script type="module">
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        window.FirebaseAuth = { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged };
+    </script>
+    <script type="module">
+        import { getFirestore, collection, addDoc, onSnapshot, doc, setDoc, deleteDoc, query, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        window.FirebaseFirestore = { getFirestore, collection, addDoc, onSnapshot, doc, setDoc, deleteDoc, query, setLogLevel };
+    </script>
+    
+    <!-- 5. Cargar SheetJS (xlsx) para exportar a Excel -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+
+    <style>
+        /* Estilo simple para el loader */
+        .loader {
+            border-top-color: #3498db;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="bg-blue-50 font-sans">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Importar funciones de Firebase desde el scope global (window)
+        const { initializeApp } = window.FirebaseApp;
+        const { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } = window.FirebaseAuth;
+        const { getFirestore, collection, addDoc, onSnapshot, query, doc, setDoc, setLogLevel } = window.FirebaseFirestore;
+
+        const { useState, useEffect, useMemo } = React;
+
+        // --- Componente de Alerta ---
+        function Alert({ type, message, onClose }) {
+            const baseClasses = "p-4 mb-4 rounded-lg border";
+            const typeClasses = {
+                success: "bg-green-100 border-green-400 text-green-700",
+                error: "bg-red-100 border-red-400 text-red-700"
+            };
+
+            return (
+                <div className={`${baseClasses} ${typeClasses[type]}`} role="alert">
+                    <div className="flex justify-between">
+                        <span className="font-medium">{message}</span>
+                        <button onClick={onClose} className="font-bold -mt-1">&times;</button>
+                    </div>
+                </div>
+            );
+        }
+        
+        // Formatear precio a formato de moneda (COP)
+        const formatCurrency = (value) => {
+            return new Intl.NumberFormat('es-CO', {
+                style: 'currency',
+                currency: 'COP',
+                minimumFractionDigits: 0,
+            }).format(value);
+        };
+
+        // Formatear número (kilometraje)
+        const formatNumber = (value) => {
+             return new Intl.NumberFormat('es-CO').format(value);
+        }
+
+
+        // --- Componente de Formulario ---
+        function VehicleForm({ onAddVehicle, loading }) {
+            const initialState = {
+                marca: '',
+                modelo: '',
+                ano: '',
+                precio: '',
+                estado: 'Usado',
+                kilometraje: '',
+                fechaIngreso: new Date().toISOString().split('T')[0], // Hoy por defecto
+                observaciones: '',
+                disponible: 'Disponible', // VALOR POR DEFECTO PARA LOS RADIO BUTTONS
+            };
+            const [vehicle, setVehicle] = useState(initialState);
+            const [error, setError] = useState(null);
+
+            const handleChange = (e) => {
+                const { name, value } = e.target;
+                setVehicle(prev => ({ ...prev, [name]: value }));
+            };
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                setError(null);
+                
+                // Validación de campos
+                const requiredFields = ['marca', 'modelo', 'ano', 'precio', 'estado', 'kilometraje', 'fechaIngreso'];
+                for (const field of requiredFields) {
+                    if (!vehicle[field]) {
+                        setError(`El campo "${field}" es obligatorio.`);
+                        return;
+                    }
+                }
+                if (vehicle.ano < 1900 || vehicle.ano > new Date().getFullYear() + 1) {
+                    setError("Por favor ingrese un año válido.");
+                    return;
+                }
+                if (vehicle.precio <= 0) {
+                    setError("El precio debe ser un número positivo.");
+                    return;
+                }
+                 if (vehicle.kilometraje < 0) {
+                    setError("El kilometraje no puede ser negativo.");
+                    return;
+                }
+
+                // El campo "disponible" siempre tendrá 'Disponible' por defecto si el usuario no lo cambia
+                const finalVehicle = { ...vehicle };
+
+                onAddVehicle(finalVehicle);
+                setVehicle(initialState); // Resetear formulario
+            };
+
+            return (
+                <form onSubmit={handleSubmit} className="bg-white p-6 rounded-lg shadow-md space-y-4">
+                    <h2 className="text-xl font-semibold text-gray-800">Agregar Vehículo</h2>
+                    
+                    {error && <Alert type="error" message={error} onClose={() => setError(null)} />}
+
+                    {/* Fila de Marca, Modelo, Año */}
+                    <div className="grid grid-cols-3 gap-4">
+                        <div>
+                            <label htmlFor="marca" className="block text-sm font-medium text-gray-700">Marca</label>
+                            <input type="text" name="marca" id="marca" value={vehicle.marca} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" required />
+                        </div>
+                        <div>
+                            <label htmlFor="modelo" className="block text-sm font-medium text-gray-700">Modelo</label>
+                            <input type="text" name="modelo" id="modelo" value={vehicle.modelo} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" required />
+                        </div>
+                        <div>
+                            <label htmlFor="ano" className="block text-sm font-medium text-gray-700">Año</label>
+                            <input type="number" name="ano" id="ano" value={vehicle.ano} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" required />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label htmlFor="precio" className="block text-sm font-medium text-gray-700">Precio (COP)</label>
+                            <input type="number" name="precio" id="precio" step="0.01" value={vehicle.precio} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" required />
+                        </div>
+                        <div>
+                            <label htmlFor="estado" className="block text-sm font-medium text-gray-700">Estado</label>
+                            <select name="estado" id="estado" value={vehicle.estado} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
+                                <option>Usado</option>
+                                <option>Seminuevo</option>
+                                <option>Nuevo</option>
+                            </select>
+                        </div>
+                    </div>
+                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                            <label htmlFor="kilometraje" className="block text-sm font-medium text-gray-700">Kilometraje (Km)</label>
+                            <input type="number" name="kilometraje" id="kilometraje" value={vehicle.kilometraje} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" required />
+                        </div>
+                        <div>
+                            <label htmlFor="fechaIngreso" className="block text-sm font-medium text-gray-700">Fecha de Ingreso</label>
+                            <input type="date" name="fechaIngreso" id="fechaIngreso" value={vehicle.fechaIngreso} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" required />
+                        </div>
+                    </div>
+
+                    {/* CAMBIO: Usar Radio Buttons para Disponibilidad */}
+                    <div>
+                        <div className="flex items-center space-x-6">
+                            <label className="text-sm font-medium text-gray-700">Disponibilidad</label>
+                            <div className="flex space-x-4 mt-1">
+                                <label className="inline-flex items-center">
+                                    <input 
+                                        type="radio" 
+                                        name="disponible" 
+                                        value="Disponible" 
+                                        checked={vehicle.disponible === 'Disponible'} 
+                                        onChange={handleChange} 
+                                        className="form-radio text-blue-600 h-4 w-4 rounded-full border-gray-300 focus:ring-blue-500"
+                                    />
+                                    <span className="ml-2 text-gray-700 font-medium">Disponible para Venta</span>
+                                </label>
+                                <label className="inline-flex items-center">
+                                    <input 
+                                        type="radio" 
+                                        name="disponible" 
+                                        value="Vendido" 
+                                        checked={vehicle.disponible === 'Vendido'} 
+                                        onChange={handleChange} 
+                                        className="form-radio text-red-600 h-4 w-4 rounded-full border-gray-300 focus:ring-red-500"
+                                    />
+                                    <span className="ml-2 text-gray-700 font-medium">Vendido</span>
+                                </label>
+                            </div>
+                        </div>
+                         <p className="mt-1 text-xs text-gray-500">Por defecto se selecciona "Disponible" para el ingreso a inventario.</p>
+                    </div>
+
+                    <div>
+                        <label htmlFor="observaciones" className="block text-sm font-medium text-gray-700">Observaciones</label>
+                        <textarea name="observaciones" id="observaciones" rows="3" value={vehicle.observaciones} onChange={handleChange} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"></textarea>
+                    </div>
+                    
+                    <button type="submit" disabled={loading} className="w-full flex justify-center py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:bg-gray-400">
+                        {loading ? 'Guardando...' : 'Agregar al Inventario'}
+                    </button>
+                </form>
+            );
+        }
+
+        // --- Componente de Tabla de Inventario ---
+        function InventoryTable({ vehicles, onToggleAvailability }) {
+            if (vehicles.length === 0) {
+                return <p className="text-gray-600 text-center py-4">No hay vehículos en el inventario.</p>;
+            }
+            
+            return (
+                <div className="overflow-x-auto shadow-md rounded-lg">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className="bg-blue-100">
+                            <tr>
+                                {['Marca', 'Modelo', 'Año', 'Precio', 'Estado', 'Kilometraje', 'Fecha Ingreso', 'Observaciones', 'Disponibilidad', 'Acciones'].map(header => (
+                                    <th key={header} scope="col" className="px-6 py-3 text-left text-xs font-medium text-blue-700 uppercase tracking-wider">
+                                        {header}
+                                    </th>
+                                ))}
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {vehicles.map(v => (
+                                <tr key={v.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{v.marca}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{v.modelo}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{v.ano}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{formatCurrency(v.precio)}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
+                                            v.estado === 'Nuevo' ? 'bg-green-100 text-green-800' :
+                                            v.estado === 'Seminuevo' ? 'bg-blue-100 text-blue-800' :
+                                            'bg-yellow-100 text-yellow-800'
+                                        }`}>
+                                            {v.estado}
+                                        </span>
+                                    </td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{formatNumber(v.kilometraje)} Km</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{v.fechaIngreso}</td>
+                                    <td className="px-6 py-4 text-sm text-gray-700 max-w-xs truncate" title={v.observaciones}>{v.observaciones}</td>
+                                    
+                                    {/* Columna de Disponibilidad */}
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${
+                                            v.disponible ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                                        }`}>
+                                            {v.disponible ? 'Disponible' : 'Vendido'}
+                                        </span>
+                                    </td>
+                                    
+                                    {/* Columna de Acciones */}
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
+                                        <button 
+                                            onClick={() => onToggleAvailability(v.id, v.disponible)}
+                                            className={`text-xs font-semibold py-1 px-3 rounded-full transition duration-150 ease-in-out ${
+                                                v.disponible 
+                                                ? 'bg-red-500 text-white hover:bg-red-600' 
+                                                : 'bg-green-500 text-white hover:bg-green-600'
+                                            }`}
+                                        >
+                                            {v.disponible ? 'Marcar Vendido' : 'Marcar Disponible'}
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            );
+        }
+
+        // --- Componente de Indicadores de Inventario (Actualizado) ---
+        function InventoryIndicators({ inventory }) {
+            const data = useMemo(() => {
+                const totalVehicles = inventory.length;
+                let totalPriceSum = 0;
+                let availableVehicles = 0;
+                const vehiclesByBrand = {};
+
+                inventory.forEach(v => {
+                    totalPriceSum += Number(v.precio);
+                    if (v.disponible) {
+                        availableVehicles++;
+                    }
+                    const brand = v.marca || 'Sin Marca';
+                    vehiclesByBrand[brand] = (vehiclesByBrand[brand] || 0) + 1;
+                });
+
+                const averagePrice = totalVehicles > 0 ? totalPriceSum / totalVehicles : 0;
+                
+                // Convertir el objeto de marcas a un array para la vista
+                const brandList = Object.entries(vehiclesByBrand)
+                    .sort(([, a], [, b]) => b - a)
+                    .map(([brand, count]) => ({ brand, count }));
+
+                return {
+                    totalVehicles,
+                    availableVehicles, // Nuevo indicador
+                    averagePrice,
+                    brandList
+                };
+            }, [inventory]);
+
+            const IndicatorCard = ({ title, value, icon }) => (
+                <div className="bg-white p-4 rounded-lg shadow-md border border-gray-100 flex items-center justify-between">
+                    <div>
+                        <p className="text-sm font-medium text-gray-500">{title}</p>
+                        <p className="text-2xl font-bold text-gray-900 mt-1">{value}</p>
+                    </div>
+                    <div className="text-blue-500 opacity-60">
+                        {icon}
+                    </div>
+                </div>
+            );
+
+            return (
+                <div className="mb-8 space-y-4">
+                    <h2 className="text-xl font-semibold text-blue-700">Indicadores Clave</h2>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <IndicatorCard 
+                            title="Inventario Total" 
+                            value={data.totalVehicles} 
+                            icon={<svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 6l3 12h12l3-12H3zm12 3a3 3 0 11-6 0h6z" /></svg>} 
+                        />
+                         <IndicatorCard 
+                            title="Disponibles p/ Venta" 
+                            value={data.availableVehicles} 
+                            icon={<svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2l4-4m6 2a9 9 0 11-18 0a9 9 0 0118 0z" /></svg>} 
+                        />
+                        <IndicatorCard 
+                            title="Precio Promedio" 
+                            value={formatCurrency(data.averagePrice)} 
+                            icon={<svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8V9a1 1 0 001 1h2a1 1 0 001-1V8m-6 4v1a1 1 0 001 1h2a1 1 0 001-1v-1m-4 0c-1.105 0-2-.895-2-2s.895-2 2-2 2 .895 2 2-.895 2-2 2z" /></svg>} 
+                        />
+                        <div className="md:col-span-3 bg-white p-4 rounded-lg shadow-md border border-gray-100">
+                             <p className="text-sm font-medium text-gray-500">Vehículos por Marca</p>
+                             <div className="mt-2 text-sm space-y-1 grid grid-cols-2 sm:grid-cols-4 max-h-24 overflow-y-auto">
+                                 {data.brandList.length > 0 ? (
+                                    data.brandList.map(({ brand, count }) => (
+                                        <p key={brand} className="text-gray-700 flex justify-between pr-4">
+                                            <span>{brand}</span>
+                                            <span className="font-semibold text-blue-600">{count}</span>
+                                        </p>
+                                    ))
+                                 ) : (
+                                    <p className="text-gray-500">No hay marcas registradas.</p>
+                                 )}
+                             </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // --- Componente de Filtros ---
+        function FilterControls({ filters, onFilterChange }) {
+            const handleInput = (e) => {
+                onFilterChange(e.target.name, e.target.value);
+            };
+            
+            const handleSelect = (e) => {
+                // Mapeo del valor del select a booleano o cadena vacía para la lógica de filtrado
+                const value = e.target.value === 'true' ? true : e.target.value === 'false' ? false : '';
+                onFilterChange(e.target.name, value);
+            }
+
+            const clearFilters = () => {
+                // Resetea todos los filtros llamando a onFilterChange con valores vacíos o null
+                const allFilters = ['marca', 'modelo', 'ano', 'estado', 'precioMin', 'precioMax', 'kmMin', 'kmMax', 'disponibilidad'];
+                allFilters.forEach(filterKey => onFilterChange(filterKey, ''));
+            };
+
+            return (
+                <div className="bg-white p-4 rounded-lg shadow-md mb-6 space-y-4">
+                     <h3 className="text-lg font-medium text-gray-800">Filtrar Inventario</h3>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        {/* Filtros de texto */}
+                        <input type="text" name="marca" placeholder="Buscar por Marca..." value={filters.marca} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                        <input type="text" name="modelo" placeholder="Buscar por Modelo..." value={filters.modelo} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                        <input type="number" name="ano" placeholder="Buscar por Año..." value={filters.ano} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                        
+                        {/* Filtro de Estado de Carrocería */}
+                        <select name="estado" value={filters.estado} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
+                            <option value="">Todo Estado</option>
+                            <option value="Usado">Usado</option>
+                            <option value="Seminuevo">Seminuevo</option>
+                            <option value="Nuevo">Nuevo</option>
+                        </select>
+
+                        {/* Filtro de Disponibilidad */}
+                         <select name="disponibilidad" value={filters.disponibilidad} onChange={handleSelect} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
+                            <option value="">Toda Disponibilidad</option>
+                            <option value="true">Disponible</option>
+                            <option value="false">Vendido</option>
+                        </select>
+
+                        {/* Filtros de Rango */}
+                        <input type="number" name="precioMin" placeholder="Precio Mín." value={filters.precioMin} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                        <input type="number" name="precioMax" placeholder="Precio Máx." value={filters.precioMax} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                        <input type="number" name="kmMin" placeholder="Km Mín." value={filters.kmMin} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                        <input type="number" name="kmMax" placeholder="Km Máx." value={filters.kmMax} onChange={handleInput} className="rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                    </div>
+                    <button onClick={clearFilters} className="text-sm text-blue-600 hover:text-blue-800">Limpiar Filtros</button>
+                </div>
+            );
+        }
+
+
+        // --- Componente Principal App ---
+        function App() {
+            // Estado de Firebase
+            const [db, setDb] = useState(null);
+            const [userId, setUserId] = useState(null);
+            const [isAuthReady, setIsAuthReady] = useState(false);
+            
+            // Estado de la aplicación
+            const [inventory, setInventory] = useState([]);
+            const [loading, setLoading] = useState(false); // Para el formulario
+            const [globalLoading, setGlobalLoading] = useState(true); // Para carga inicial
+            const [success, setSuccess] = useState(null);
+            const [error, setError] = useState(null);
+            const [filters, setFilters] = useState({
+                marca: '',
+                modelo: '',
+                ano: '',
+                estado: '',
+                disponibilidad: '', // Nuevo filtro
+                precioMin: '',
+                precioMax: '',
+                kmMin: '',
+                kmMax: ''
+            });
+            const [exportStartDate, setExportStartDate] = useState('');
+            const [exportEndDate, setExportEndDate] = useState('');
+
+            // --- Inicialización de Firebase ---
+            useEffect(() => {
+                try {
+                    // Usar las variables globales del entorno
+                    const firebaseConfig = JSON.parse(__firebase_config || '{}');
+                    
+                    if (!firebaseConfig.apiKey) {
+                        console.error("Configuración de Firebase no encontrada.");
+                        setError("Error: No se pudo conectar a la base de datos.");
+                        setGlobalLoading(false);
+                        return;
+                    }
+                    
+                    const app = initializeApp(firebaseConfig);
+                    const authInstance = getAuth(app);
+                    const dbInstance = getFirestore(app);
+                    setLogLevel('Debug'); // Habilitar logs de Firestore
+
+                    setDb(dbInstance);
+
+                    // Manejo de autenticación
+                    const unsubscribe = onAuthStateChanged(authInstance, async (user) => {
+                        let currentUserId;
+                        if (user) {
+                            currentUserId = user.uid;
+                        } else {
+                            try {
+                                // Intentar iniciar sesión con token o anónimamente
+                                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                                    await signInWithCustomToken(authInstance, __initial_auth_token);
+                                } else {
+                                    await signInAnonymously(authInstance);
+                                }
+                                currentUserId = authInstance.currentUser?.uid;
+                            } catch (authError) {
+                                console.error("Error de autenticación:", authError);
+                                setError("Error de autenticación. Los datos no se guardarán.");
+                                currentUserId = `anon_${crypto.randomUUID()}`; // Fallback
+                            }
+                        }
+                        
+                        setUserId(currentUserId);
+                        setIsAuthReady(true);
+                    });
+
+                    return () => unsubscribe();
+
+                } catch (e) {
+                    console.error("Error inicializando Firebase:", e);
+                    setError("Error crítico al iniciar la aplicación.");
+                    setGlobalLoading(false);
+                }
+            }, []);
+
+            // --- Carga de Datos (onSnapshot) ---
+            useEffect(() => {
+                if (!isAuthReady || !db || !userId) {
+                    // Aún no está listo para cargar datos
+                    if (isAuthReady) setGlobalLoading(false); // Si la auth está lista pero falta db/userId, no mostrar loader
+                    return;
+                }
+
+                setGlobalLoading(true);
+                const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                // Usar ruta de datos privados del usuario
+                const collectionPath = `artifacts/${appId}/users/${userId}/inventory`;
+                const q = query(collection(db, collectionPath));
+
+                const unsubscribe = onSnapshot(q, (snapshot) => {
+                    const vehiclesData = snapshot.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data()
+                    }));
+                    // Ordenar por fecha de ingreso descendente
+                    vehiclesData.sort((a, b) => new Date(b.fechaIngreso) - new Date(a.fechaIngreso));
+                    setInventory(vehiclesData);
+                    setGlobalLoading(false);
+                }, (err) => {
+                    console.error("Error al obtener datos:", err);
+                    setError("No se pudieron cargar los datos del inventario.");
+                    setGlobalLoading(false);
+                });
+
+                // Limpieza al desmontar
+                return () => unsubscribe();
+
+            }, [isAuthReady, db, userId]); // Dependencias clave
+
+            // --- Lógica de Filtrado ---
+            const filteredInventory = useMemo(() => {
+                return inventory.filter(v => {
+                    const { marca, modelo, ano, estado, disponibilidad, precioMin, precioMax, kmMin, kmMax } = filters;
+                    
+                    // Comprobaciones (todas deben ser verdaderas)
+                    return (
+                        (!marca || v.marca.toLowerCase().includes(marca.toLowerCase())) &&
+                        (!modelo || v.modelo.toLowerCase().includes(modelo.toLowerCase())) &&
+                        (!ano || v.ano.toString().includes(ano)) &&
+                        (!estado || v.estado === estado) &&
+                        // Manejo de filtro de disponibilidad: "" (todos), true (disponible), false (vendido)
+                        (disponibilidad === '' || v.disponible === disponibilidad) &&
+                        (!precioMin || Number(v.precio) >= Number(precioMin)) &&
+                        (!precioMax || Number(v.precio) <= Number(precioMax)) &&
+                        (!kmMin || Number(v.kilometraje) >= Number(kmMin)) &&
+                        (!kmMax || Number(v.kilometraje) <= Number(kmMax))
+                    );
+                });
+            }, [inventory, filters]);
+            
+            // --- Manejador para actualizar filtros ---
+            const handleFilterChange = (name, value) => {
+                setFilters(prev => ({
+                    ...prev,
+                    [name]: value
+                }));
+            };
+
+            // --- Manejador para agregar vehículo ---
+            const handleAddVehicle = async (vehicle) => {
+                if (!db || !userId) {
+                    setError("Error: No hay conexión a la base de datos.");
+                    return;
+                }
+                
+                setLoading(true);
+                setError(null);
+                setSuccess(null);
+                
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    const collectionPath = `artifacts/${appId}/users/${userId}/inventory`;
+                    
+                    // Convertir la cadena 'Disponible'/'Vendido' a un booleano para Firestore
+                    const isAvailable = vehicle.disponible === 'Disponible';
+
+                    const vehicleToSave = { 
+                        ...vehicle, 
+                        disponible: isAvailable // Guardar como booleano: true para Disponible, false para Vendido
+                    };
+
+                    await addDoc(collection(db, collectionPath), vehicleToSave);
+                    setSuccess("¡Vehículo agregado con éxito!");
+                    
+                    // Limpiar mensaje después de 3 seg
+                    setTimeout(() => setSuccess(null), 3000);
+
+                } catch (e) {
+                    console.error("Error al agregar documento:", e);
+                    setError("Hubo un error al guardar el vehículo.");
+                    setTimeout(() => setError(null), 3000);
+                } finally {
+                    setLoading(false);
+                }
+            };
+            
+            // --- Manejador para cambiar la disponibilidad ---
+            const handleToggleAvailability = async (vehicleId, currentStatus) => {
+                if (!db || !userId) {
+                    setError("Error: No hay conexión a la base de datos.");
+                    return;
+                }
+
+                // Aquí no usamos 'loading' general para no bloquear todo el UI
+                const newStatus = !currentStatus;
+                
+                try {
+                    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+                    const docPath = `artifacts/${appId}/users/${userId}/inventory/${vehicleId}`;
+                    const vehicleRef = doc(db, docPath);
+
+                    // Usar setDoc con merge: true para actualizar solo el campo 'disponible'
+                    await setDoc(vehicleRef, { disponible: newStatus }, { merge: true });
+                    
+                    setSuccess(`Disponibilidad actualizada a: ${newStatus ? 'Disponible' : 'Vendido'}`);
+                    setTimeout(() => setSuccess(null), 3000);
+
+                } catch (e) {
+                    console.error("Error al actualizar disponibilidad:", e);
+                    setError("Hubo un error al actualizar la disponibilidad.");
+                    setTimeout(() => setError(null), 3000);
+                }
+            };
+
+            // --- Manejador para Exportar a Excel (por Fecha) ---
+            const handleExport = () => {
+                setError(null);
+                if (!exportStartDate || !exportEndDate) {
+                    setError("Por favor, seleccione una fecha de inicio y fin para exportar.");
+                    setTimeout(() => setError(null), 4000);
+                    return;
+                }
+
+                const startDate = new Date(exportStartDate + 'T00:00:00'); // Incluir todo el día de inicio
+                const endDate = new Date(exportEndDate + 'T23:59:59');     // Incluir todo el día de fin
+
+                const dataToExport = inventory
+                    .filter(v => {
+                        // Asegurarse que la fecha de ingreso sea un objeto Date válido
+                        const itemDate = new Date(v.fechaIngreso);
+                        return itemDate >= startDate && itemDate <= endDate;
+                    })
+                    .map(v => ({
+                        "Marca": v.marca,
+                        "Modelo": v.modelo,
+                        "Año": v.ano,
+                        "Precio (COP)": v.precio,
+                        "Estado": v.estado,
+                        "Kilometraje (Km)": v.kilometraje,
+                        "Disponibilidad": v.disponible ? 'Disponible' : 'Vendido', // Añadir disponibilidad
+                        "Fecha de Ingreso": v.fechaIngreso,
+                        "Observaciones": v.observaciones
+                    }));
+
+                if (dataToExport.length === 0) {
+                    setError("No se encontraron vehículos en el rango de fechas seleccionado.");
+                    setTimeout(() => setError(null), 4000);
+                    return;
+                }
+
+                const ws = XLSX.utils.json_to_sheet(dataToExport);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, "Inventario por Fecha");
+                XLSX.writeFile(wb, `Inventario_${exportStartDate}_a_${exportEndDate}.xlsx`);
+            };
+
+            // --- Renderizado ---
+            return (
+                <div className="container mx-auto p-4 md:p-8">
+                    <header className="mb-6 p-4 bg-white rounded-lg shadow-md">
+                        <div className="flex items-center gap-4">
+                            {/* <!-- SVG Logo (Carro) --> */}
+                            <svg className="w-12 h-12 text-blue-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth="1.5" stroke="currentColor">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.125-.504 1.125-1.125V14.25m-17.25 4.5h12.75m-12.75 0V6.75A2.25 2.25 0 015.625 4.5h12.75c1.24 0 2.25 1.01 2.25 2.25v.75m-8.625 2.25h.375a.375.375 0 01.375.375v.375a.375.375 0 01-.375.375h-.375a.375.375 0 01.375-.375v-.375a.375.375 0 01.375-.375zM12 7.5h.008v.008H12V7.5z" />
+                            </svg>
+                            <div>
+                                <h1 className="text-4xl font-bold text-blue-800">Juan Alvarez Autos</h1>
+                                <p className="text-xl text-gray-700">Gestión de Inventario de Vehículos</p>
+                            </div>
+                        </div>
+                    </header>
+                    
+                    {/* Mensajes globales de error/éxito */}
+                    {error && <Alert type="error" message={error} onClose={() => setError(null)} />}
+                    {success && <Alert type="success" message={success} onClose={() => setSuccess(null)} />}
+
+                    <div className="flex flex-col lg:flex-row gap-8">
+                        {/* Columna de Formulario y Indicadores */}
+                        <div className="lg:w-1/3 space-y-8">
+                            <VehicleForm onAddVehicle={handleAddVehicle} loading={loading} />
+                            <InventoryIndicators inventory={inventory} />
+                        </div>
+
+                        {/* Columna de Inventario, Filtros y Exportación */}
+                        <div className="lg:w-2/3">
+                            <div className="bg-white p-6 rounded-lg shadow-md mb-6">
+                                <h2 className="text-xl font-semibold text-blue-700 mb-4">Exportar Reporte por Fecha</h2>
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+                                    <div>
+                                        <label htmlFor="exportStartDate" className="block text-sm font-medium text-gray-700">Fecha de Inicio</label>
+                                        <input type="date" name="exportStartDate" id="exportStartDate" value={exportStartDate} onChange={(e) => setExportStartDate(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                                    </div>
+                                    <div>
+                                        <label htmlFor="exportEndDate" className="block text-sm font-medium text-gray-700">Fecha de Fin</label>
+                                        <input type="date" name="exportEndDate" id="exportEndDate" value={exportEndDate} onChange={(e) => setExportEndDate(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
+                                    </div>
+                                    <button
+                                        onClick={handleExport}
+                                        disabled={inventory.length === 0}
+                                        className="py-2 px-4 border border-transparent rounded-md shadow-sm text-sm font-medium text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500 disabled:bg-gray-400"
+                                    >
+                                        Exportar a Excel
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="bg-white p-6 rounded-lg shadow-md">
+                                <div className="flex justify-between items-center mb-4">
+                                    <h2 className="text-xl font-semibold text-blue-700">Inventario Actual</h2>
+                                </div>
+                                
+                                <FilterControls filters={filters} onFilterChange={handleFilterChange} />
+                                
+                                {globalLoading ? (
+                                    <div className="flex justify-center items-center h-64">
+                                        <div className="loader w-12 h-12 border-4 border-gray-200 rounded-full"></div>
+                                    </div>
+                                ) : (
+                                    <InventoryTable 
+                                        vehicles={filteredInventory} 
+                                        onToggleAvailability={handleToggleAvailability}
+                                    />
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        // Montar la aplicación React en el div#root
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+
+</body>
+</html>
